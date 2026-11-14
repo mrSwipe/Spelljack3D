@@ -10,6 +10,9 @@ const CombatMath := preload("res://scripts/logic/combat_math.gd")
 const Spells := preload("res://scripts/logic/spells.gd")
 const RoundFSM := preload("res://scripts/logic/round_fsm.gd")
 const BotAI := preload("res://scripts/logic/bot_ai.gd")
+const Heroes := preload("res://scripts/logic/heroes.gd")
+const Enemies := preload("res://scripts/logic/enemies.gd")
+const Campaign := preload("res://scripts/logic/campaign.gd")
 
 var passed := 0
 var failed := 0
@@ -59,6 +62,16 @@ static func stacked_deck(ids: Array):
 	for k in range(ids.size() - 1, -1, -1):
 		list.append(by_id(ids[k]))
 	return Deck.new(list, func(_lo: int, hi: int) -> int: return hi)
+
+## Автомат с личными колодами и особенностями. Раздача: A, B, A, B — каждый из своей.
+func fsm_traits(ids_a: Array, ids_b: Array, traits_a: Dictionary, traits_b: Dictionary, events = null):
+	return RoundFSM.new({
+		"decks": [stacked_deck(ids_a), stacked_deck(ids_b)],
+		"player_a": {"name": "A", "hp": 30, "traits": traits_a},
+		"player_b": {"name": "B", "hp": 30, "traits": traits_b},
+		"rng": make_rng(1),
+		"on_event": func(e): if events != null: events.append(e),
+	})
 
 ## Автомат на заданной колоде. Раздача берёт 4 карты: А, Б, А, Б.
 func fsm_with(ids: Array, events = null):
@@ -365,3 +378,135 @@ func _run_all() -> void:
 		for c in CardsDB.spell_cards():
 			var d := Spells.describe(c)
 			ok(d != "Нет эффекта" and d.length() > 0, c.id))
+
+	# ------------------------------------------------------------------
+	# Кампания: личные колоды, особенности героев и врагов
+	# ------------------------------------------------------------------
+	test("личные колоды: каждый берёт из своей, сброс — владельцу", func():
+		var f = fsm_traits(["f01", "f02", "f03"], ["w01", "w02", "w03"], {}, {})
+		eq(f.players[0].table.map(func(c): return c.id), ["f01", "f02"], "стол A")
+		eq(f.players[1].table.map(func(c): return c.id), ["w01", "w02"], "стол B")
+		f.stand(); f.stand(); f.update(); f.update()
+		eq(f.decks[0].discard_size() + f.decks[0].size() + f.players[0].table.size(), 3, "карты A остались у A")
+		eq(f.decks[1].discard_size() + f.decks[1].size() + f.players[1].table.size(), 3, "карты B остались у B"))
+
+	test("лимит MT: свой (ведьма 22) и навязанный (Повелитель 19)", func():
+		var f = fsm_traits(["f01", "f02"], ["w01", "w02"], {"mt_limit": 22}, {})
+		eq(f.mt_limit(0), 22, "свой лимит")
+		var g = fsm_traits(["f01", "f02"], ["w01", "w02"], {"mt_limit": 22}, {"enemy_mt_limit": 19})
+		eq(g.mt_limit(0), 19, "навязанный ниже своего")
+		eq(g.table_stats(0).limit, 19, "лимит в статах"))
+
+	test("Шулер: карта с перебором возвращается в колоду", func():
+		# A: f03(8) + e03(10) = 18; следующая e02(7) дала бы 25 > 21
+		var f = fsm_traits(["f03", "e03", "e02"], ["w01", "a01", "w01", "a01"], {"cheat": 1}, {})
+		f.current = 0
+		f.hit()
+		eq(f.players[0].table.size(), 2, "карта не легла на стол")
+		eq(f.decks[0].size(), 1, "карта вернулась в колоду")
+		ok(f.phase == "duel", "перебора нет"))
+
+	test("Пиромант: при переборе бьёт половиной ATK", func():
+		var plan := CombatMath.resolve_combat(
+			{"name": "a", "mt": 24, "atk": 10, "pierce": 0, "armor": 0, "shields": [], "bust_half": true},
+			{"name": "b", "mt": 15, "atk": 0, "pierce": 0, "armor": 0, "shields": []})
+		eq(plan.plans.b.to_hp, 5, "половина ATK"))
+
+	test("особенности в статах: стихия, мимо щитов, броня, ровно 21", func():
+		var f = fsm_traits(["f01", "a01"], ["w01", "w01"],
+			{"element_atk": {"fire": 2}, "pierce_per_attack": 1, "round_armor": 4}, {})
+		var s: Dictionary = f.table_stats(0)
+		eq(s.atk, 3 + 4 + 2, "ATK: 3 + 4 + огонь 2")
+		eq(s.pierce, 2, "по 1 мимо щитов на атаку")
+		eq(s.armor, 4, "броня каждый раунд")
+		var g = fsm_traits(["f03", "e03", "a01"], ["w01", "w01"], {"blackjack_atk": 8}, {})
+		g.players[0].mods.mt += 3   # 8 + 10 + 3 = 21
+		eq(g.table_stats(0).atk, 11 + 12 + 8, "ровно 21 даёт +8 ATK"))
+
+	test("Слизень: жетон-щит, не даёт резонанс, исчезает при разрушении", func():
+		var f = fsm_traits(["f03", "f03"], ["w01", "e01"], {}, {"round_shield": {"name": "Слизь", "element": "water", "def": 4, "max": 1}})
+		eq(f.players[1].shields.size(), 1, "жетон есть")
+		ok(not f.resonance(1).counts.has("water") or f.resonance(1).counts.water == 1, "жетон не в счёте резонанса")
+		f.stand(); f.stand(); f.update()
+		eq(f.players[1].shields.size(), 0, "жетон разрушен (22 ATK)")
+		eq(f.decks[1].discard_size(), 0, "жетон не попал в сброс"))
+
+	test("Стужа и Морок: налог MT, первая карта скрыта до боя", func():
+		var f = fsm_traits(["f01", "f02"], ["w01", "w02"], {}, {"enemy_mt_tax": 2, "hide_card": true})
+		eq(f.table_stats(0).mt, 2 + 5 + 2, "MT +2")
+		ok(f.players[0].table[0].get("hidden", false), "первая карта скрыта")
+		ok(not f.players[0].table[1].get("hidden", false), "вторая открыта")
+		f.stand(); f.stand(); f.update()
+		ok(not f.players[0].table[0].get("hidden", false), "к бою раскрыта"))
+
+	test("вампиризм, регенерация, ярость и усталость", func():
+		var f = fsm_traits(["f03", "f03"], ["w01", "w01"], {"lifesteal": 0.5, "regen": 2}, {"phase2": {"atk": 4, "text": "x"}})
+		f.players[0].hp = 20
+		f.stand(); f.stand(); f.update()
+		# A бьёт 22 + резонанс Огня 2 = 24 в B (30 HP): B = 6 <= 15 — ярость; A лечится 12 + 2
+		eq(f.players[1].hp, 6, "B получил 24")
+		eq(f.players[0].hp, 20 - 6 + 12 + 2, "A: −6, +12 вампиризм, +2 регенерация")
+		ok(f.players[1].enraged, "B в ярости")
+		var g = RoundFSM.new({"decks": [stacked_deck(["a11", "a11", "a11", "a11"]), stacked_deck(["w11", "w11", "w11", "w11"])],
+			"player_a": {"name": "A", "hp": 30}, "player_b": {"name": "B", "hp": 30}, "rng": make_rng(1), "fatigue_from": 1})
+		g.stand(); g.stand(); g.update()
+		eq(g.players[0].hp, 29, "усталость 1 в первом раунде"))
+
+	test("данные: 6 героев, 10 врагов, все карты существуют, ключи особенностей известны", func():
+		eq(Heroes.all().size(), 6, "героев")
+		eq(Enemies.all().size(), 10, "врагов")
+		for x in Heroes.all() + Enemies.all():
+			for id in x.deck:
+				ok(not CardsDB.get_by_id(id).is_empty(), "%s: нет карты %s" % [x.id, id])
+			for k in x.traits:
+				ok(RoundFSM.TRAIT_KEYS.has(k), "%s: неизвестная особенность %s" % [x.id, k]))
+
+	test("кампания: победа ведёт к награде, поражение выбивает героя", func():
+		var c = Campaign.new(make_rng(3))
+		c.start_run("knight")
+		c.finish_battle(true, 10)
+		eq(c.state, "reward", "после победы — награда")
+		eq(c.run.stage, 1, "следующий враг")
+		eq(c.run.rewards.size(), 3, "3 карты на выбор")
+		eq(c.run.hp, 10 + 20, "лечение половиной максимума (40)")
+		var n: int = c.run.deck.size()
+		c.choose_reward(0)
+		eq(c.run.deck.size(), n + 1, "карта добавлена")
+		c.finish_battle(false, 0)
+		eq(c.state, "select", "снова выбор героя")
+		ok(not c.hero_alive("knight"), "рыцарь выбыл")
+		for h in ["pyro", "witch", "cheat", "assassin", "druid"]:
+			c.start_run(h)
+			c.finish_battle(false, 0)
+		eq(c.state, "lost", "пали все — кампания проиграна")
+		c.new_campaign()
+		eq(c.alive_heroes().size(), 6, "новая кампания со всеми")
+		var d = Campaign.new()
+		d.from_dict(c.to_dict())
+		eq(d.state, c.state, "сохранение/загрузка"))
+
+	test("кампания ИИ×ИИ доходит до конца без ошибок", func():
+		var rng := make_rng(11)
+		var c = Campaign.new(rng)
+		var battles := 0
+		while c.state != "lost" and c.state != "won" and battles < 200:
+			if c.state == "select":
+				c.start_run(c.alive_heroes()[0].id)
+			elif c.state == "reward":
+				c.choose_reward(1)
+			else:
+				var f = RoundFSM.new(c.battle_opts())
+				var steps := 0
+				while f.phase != "game_over" and steps < 5000:
+					steps += 1
+					if f.phase == "duel":
+						if BotAI.decide(BotAI.context(f, f.whose_turn(), rng)).action == "hit":
+							f.hit()
+						else:
+							f.stand()
+					else:
+						f.update()
+				ok(f.phase == "game_over", "бой закончился")
+				battles += 1
+				c.finish_battle(f.winner == f.players[0].name, f.players[0].hp)
+		ok(c.state == "lost" or c.state == "won", "кампания завершилась (%s, боёв %d)" % [c.state, battles]))

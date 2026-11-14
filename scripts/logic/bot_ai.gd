@@ -8,7 +8,7 @@ const DECISION_DELAY := 0.6   ## рекомендованная пауза хо�
 
 ## Вероятность перебора при следующем HIT: доля карт колоды, после которых
 ## MT стола превысит 21. Щит при полном ряде MT не добавляет.
-static func bust_probability(current_mt: int, remaining: Array, shields_full: bool) -> float:
+static func bust_probability(current_mt: int, remaining: Array, shields_full: bool, limit: int = MT_LIMIT) -> float:
 	if remaining.is_empty():
 		return 0.5
 	var bust := 0
@@ -16,7 +16,7 @@ static func bust_probability(current_mt: int, remaining: Array, shields_full: bo
 		var add: int = card.mt
 		if card.kind == "defense" and shields_full:
 			add = 0
-		if current_mt + add > MT_LIMIT:
+		if current_mt + add > limit:
 			bust += 1
 	return float(bust) / remaining.size()
 
@@ -33,13 +33,17 @@ static func decide(ctx: Dictionary) -> Dictionary:
 	var my: Dictionary = ctx.my
 	var enemy: Dictionary = ctx.enemy
 	var rng: Callable = ctx.get("rng", Callable())
-	var pbust := bust_probability(my.mt, ctx.remaining, ctx.shields_full)
+	var limit: int = my.get("limit", MT_LIMIT)
+	var pbust := bust_probability(my.mt, ctx.remaining, ctx.shields_full, limit)
 	var to_enemy := damage_to_hp(my, enemy)
 	var to_me := damage_to_hp(enemy, my)
-	if my.mt >= 19:
-		return {"action": "stand", "reason": "MT %d в зоне 19–21" % my.mt}
-	if my.mt <= 13:
-		return {"action": "hit", "reason": "MT %d <= 13, P(bust)=%.2f" % [my.mt, pbust]}
+	var stand_at: int = ctx.get("stand_at", 0)
+	if stand_at > 0 and my.mt >= stand_at:
+		return {"action": "stand", "reason": "MT %d: всегда стоит с %d" % [my.mt, stand_at]}
+	if my.mt >= limit - 2:
+		return {"action": "stand", "reason": "MT %d в зоне %d–%d" % [my.mt, limit - 2, limit]}
+	if my.mt <= limit - 8:
+		return {"action": "hit", "reason": "MT %d <= %d, P(bust)=%.2f" % [my.mt, limit - 8, pbust]}
 	# 14–18: проигрываем размен (или нечем бить) — рискуем при умеренном риске
 	if to_me > to_enemy or my.atk == 0:
 		if pbust < 0.5:
@@ -61,7 +65,8 @@ static func context(fsm, index: int, rng: Callable = Callable()) -> Dictionary:
 	return {
 		"my": fsm.table_stats(index),
 		"enemy": fsm.table_stats(enemy),
-		"remaining": fsm.deck.remaining(),
+		"remaining": fsm.deck_of(index).remaining(),
 		"shields_full": fsm.players[index].shields.size() >= fsm.SHIELD_LIMIT,
+		"stand_at": fsm.trait_of(index, "stand_at", 0),
 		"rng": rng,
 	}

@@ -1,18 +1,22 @@
 ## HUD дуэли Spelljack 3D (CanvasLayer поверх 3D-сцены).
 ##
-## Панели игроков: «ВЫ» слева внизу, «БОТ» слева вверху — HP, MT с полосой
-## (зелёный < 18, жёлтый 18–21, красный > 21), «ATK / Броня / Щиты»,
-## метка STAND и строка резонанса стихий. Справа внизу — HIT / STAND,
-## по центру — строка статуса, после матча — кнопка «Новая игра».
+## Панели: герой слева внизу, враг слева вверху — имя, HP, MT с полосой
+## (зелёный, жёлтый за 3 до лимита, красный — перебор), «ATK / Броня / Щиты»,
+## метка STAND, строка резонанса и особенность героя / врага. Справа внизу —
+## HIT / STAND, сверху по центру — строка статуса.
+## Между боями — кнопки наград под картами (show_rewards); итог забега —
+## панель с кнопкой (show_result).
 ##
-## Вход: update_state({ hp, mt, atk, armor, shields, resonance, turn, stood,
-##        phase, status, my_turn }) — массивы по игрокам [игрок, бот].
-## Выход: сигналы hit_pressed, stand_pressed, restart_pressed.
+## Вход: update_state({ hp, max_hp?, names?, limit?, mt_hidden?, traits?, stage?,
+##        mt, atk, armor, shields, resonance, turn, stood, phase, status, my_turn })
+##        — массивы по игрокам [игрок, враг].
+## Выход: сигналы hit_pressed, stand_pressed, reward_pressed(i), result_pressed.
 extends CanvasLayer
 
 signal hit_pressed
 signal stand_pressed
-signal restart_pressed
+signal reward_pressed(index: int)   ## -1 — пропустить
+signal result_pressed
 
 const MT_LIMIT := 21
 const GREEN := Color(0.4, 0.9, 0.5)
@@ -29,17 +33,29 @@ const FONT_BOLD := preload("res://assets/fonts/NotoSans-Bold.ttf")
 var _panels := []          ## по игрокам: { panel, name, stood, hp, mt, bar, stats, res }
 var _btn_hit: Button
 var _btn_stand: Button
-var _btn_restart: Button
 var _status: Label
 var _status_bg: PanelContainer
+var _battle_ui: Control         ## панели и кнопки боя (прячутся на экране награды)
+var _reward_ui: Control
+var _reward_buttons: Array = []
+var _reward_text: Label
+var _result: PanelContainer
+var _result_title: Label
+var _result_text: Label
+var _result_button: Button
 
 func _ready() -> void:
+	var top := Control.new()
+	top.set_anchors_preset(Control.PRESET_FULL_RECT)
+	top.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(top)
 	var root := Control.new()
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(root)
+	top.add_child(root)
+	_battle_ui = root
 	_panels.append(_make_panel(root, "ВЫ", false))
-	_panels.append(_make_panel(root, "БОТ", true))
+	_panels.append(_make_panel(root, "ВРАГ", true))
 
 	_btn_hit = _make_button(root, "HIT", HIT_COLOR)
 	_btn_stand = _make_button(root, "STAND", STAND_COLOR)
@@ -57,10 +73,83 @@ func _ready() -> void:
 	_status.add_theme_constant_override("outline_size", 6)
 	_status.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
 
-	_btn_restart = _make_button(root, "Новая игра", Color(0.25, 0.45, 0.85))
-	_place(_btn_restart, 0.5, 0.5, Vector2(-120, 62), Vector2(240, 58))
-	_btn_restart.visible = false
-	_btn_restart.pressed.connect(func(): restart_pressed.emit())
+	_build_rewards(top)
+	_build_result(top)
+
+func _build_rewards(top: Control) -> void:
+	_reward_ui = Control.new()
+	_reward_ui.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_reward_ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_reward_ui.visible = false
+	top.add_child(_reward_ui)
+	var bg := PanelContainer.new()
+	bg.add_theme_stylebox_override("panel", _box(Color(0, 0, 0, 0.55), 14, 16))
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_reward_ui.add_child(bg)
+	_place(bg, 0.5, 0, Vector2(-430, 12), Vector2(860, 0))
+	_reward_text = _label(bg, "", 22, Color.WHITE, FONT_SEMI)
+	_reward_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_reward_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	for k in 3:
+		var b := _make_button(_reward_ui, "Взять", Color(0.2, 0.55, 0.3))
+		b.add_theme_font_size_override("font_size", 22)
+		b.pressed.connect(func(): reward_pressed.emit(k))
+		_reward_buttons.append(b)
+	var skip := _make_button(_reward_ui, "Пропустить", Color(0.35, 0.37, 0.42))
+	skip.add_theme_font_size_override("font_size", 20)
+	_place(skip, 1, 1, Vector2(-214, -70), Vector2(196, 52))
+	skip.pressed.connect(func(): reward_pressed.emit(-1))
+
+func _build_result(top: Control) -> void:
+	_result = PanelContainer.new()
+	_result.add_theme_stylebox_override("panel", _box(Color(0, 0, 0, 0.82), 16, 28))
+	_result.visible = false
+	top.add_child(_result)
+	_place(_result, 0.5, 0.5, Vector2(-320, -140), Vector2(640, 280))
+	var v := VBoxContainer.new()
+	v.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_theme_constant_override("separation", 14)
+	_result.add_child(v)
+	_result_title = _label(v, "", 38, GOLD, FONT_BOLD)
+	_result_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_result_text = _label(v, "", 20, Color.WHITE)
+	_result_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_result_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_result_text.custom_minimum_size = Vector2(560, 0)
+	_result_button = _make_button(v, "", Color(0.25, 0.45, 0.85))
+	_result_button.custom_minimum_size = Vector2(0, 58)
+	_result_button.pressed.connect(func(): result_pressed.emit())
+
+## Кнопки «Взять» под картами наград (экранные точки), текст сверху.
+func show_rewards(points: Array, text: String) -> void:
+	_battle_ui.visible = false
+	_reward_ui.visible = true
+	_reward_text.text = text
+	for k in _reward_buttons.size():
+		var b: Button = _reward_buttons[k]
+		b.visible = k < points.size()
+		if b.visible:
+			var p: Vector2 = points[k]
+			b.anchor_left = 0
+			b.anchor_right = 0
+			b.anchor_top = 0
+			b.anchor_bottom = 0
+			b.offset_left = p.x - 80
+			b.offset_right = p.x + 80
+			b.offset_top = p.y
+			b.offset_bottom = p.y + 50
+
+func hide_rewards() -> void:
+	_reward_ui.visible = false
+	_battle_ui.visible = true
+
+## Итоговая панель (герой пал / кампания пройдена).
+func show_result(title: String, text: String, button: String) -> void:
+	_result_title.text = title
+	_result_text.text = text
+	_result_button.text = button
+	_result.visible = true
+	_status_bg.visible = false
 
 ## Поставить элемент: якорь (ax, ay) в долях экрана, отступ и размер в пикселях.
 static func _place(c: Control, ax: float, ay: float, offset: Vector2, size: Vector2) -> void:
@@ -107,7 +196,7 @@ func _make_panel(root: Control, title: String, top: bool) -> Dictionary:
 	var name := _label(name_row, title, 18, GOLD)
 	var stood := _label(name_row, "STAND", 18, Color(1, 0.62, 0.2))
 	stood.visible = false
-	var hp := _label(left, "HP 30", 34, Color.WHITE, FONT_BOLD)
+	var hp := _label(left, "HP 30", 30, Color.WHITE, FONT_BOLD)
 	var right := VBoxContainer.new()
 	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	right.add_theme_constant_override("separation", 4)
@@ -126,8 +215,17 @@ func _make_panel(root: Control, title: String, top: bool) -> Dictionary:
 	_place(res, 0, 0 if top else 1, Vector2(22, 110) if top else Vector2(22, -138), Vector2(800, 28))
 	res.add_theme_constant_override("outline_size", 5)
 	res.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+	var trait_label := _label(root, "", 15, Color(0.85, 0.8, 1.0))
+	trait_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	if top:
+		_place(trait_label, 0, 0, Vector2(22, 134), Vector2(400, 44))
+	else:   # растёт вверх от строки резонанса
+		_place(trait_label, 0, 1, Vector2(22, -186), Vector2(640, 44))
+		trait_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+	trait_label.add_theme_constant_override("outline_size", 5)
+	trait_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
 	return {"panel": panel, "name": name, "stood": stood, "hp": hp, "mt": mt, "bar": bar,
-		"fill": fill, "stats": stats, "res": res}
+		"fill": fill, "stats": stats, "res": res, "trait": trait_label, "top": top}
 
 func _make_button(root: Control, text: String, color: Color) -> Button:
 	var b := Button.new()
@@ -143,21 +241,34 @@ func _make_button(root: Control, text: String, color: Color) -> Button:
 	root.add_child(b)
 	return b
 
-func _mt_color(mt: int) -> Color:
-	if mt > MT_LIMIT:
+func _mt_color(mt: int, limit: int) -> Color:
+	if mt > limit:
 		return RED
-	if mt >= 18:
+	if mt >= limit - 3:
 		return YELLOW
 	return GREEN
 
 func update_state(s: Dictionary) -> void:
 	for i in 2:
 		var p: Dictionary = _panels[i]
+		var limit: int = s.get("limit", [MT_LIMIT, MT_LIMIT])[i]
+		var names: Array = s.get("names", ["", ""])
+		if names[i] != "":
+			var title: String = names[i].to_upper()
+			if i == 1 and s.get("stage", "") != "":
+				title += "  ·  " + s.stage
+			p.name.text = title
 		p.hp.text = "HP %d" % maxi(0, s.hp[i])
-		p.mt.text = "MT %d / %d" % [s.mt[i], MT_LIMIT]
-		p.mt.add_theme_color_override("font_color", _mt_color(s.mt[i]))
-		p.bar.value = mini(s.mt[i], MT_LIMIT)
-		p.fill.bg_color = _mt_color(s.mt[i])
+		if s.has("max_hp"):
+			p.hp.text += " / %d" % s.max_hp[i]
+		var hidden: bool = s.get("mt_hidden", [false, false])[i]
+		p.mt.text = ("MT %d+? / %d" if hidden else "MT %d / %d") % [s.mt[i], limit]
+		p.mt.add_theme_color_override("font_color", _mt_color(s.mt[i], limit))
+		p.bar.max_value = limit
+		p.bar.value = mini(s.mt[i], limit)
+		p.fill.bg_color = _mt_color(s.mt[i], limit)
+		var traits: Array = s.get("traits", ["", ""])
+		p.trait.text = traits[i]
 		p.stats.text = "ATK %d  Броня %d  Щиты %d" % [s.atk[i], s.armor[i], s.shields[i]]
 		p.res.text = ("Резонанс: " + s.resonance[i]) if s.resonance[i] != "" else ""
 		p.stood.visible = s.stood[i] and s.phase == "duel"
@@ -177,4 +288,5 @@ func update_state(s: Dictionary) -> void:
 		_status.add_theme_font_size_override("font_size", 22)
 		sz = _status_bg.get_combined_minimum_size()
 		_place(_status_bg, 0.5, 0, Vector2(-sz.x * 0.5, 12), sz)
-	_btn_restart.visible = s.phase == "game_over"
+	if _result.visible:
+		_status_bg.visible = false

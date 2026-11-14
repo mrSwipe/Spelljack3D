@@ -53,7 +53,12 @@ func _put_to_discard(card: Dictionary) -> void:
 	if card.has("base_def"):
 		card.def = card.base_def # щит возвращается в колоду целым
 	card.erase("fresh")
+	card.erase("hidden")
 	_discard.append(card)
+
+## Вернуть карту в колоду на случайное место (Шулер).
+func put_back(card: Dictionary) -> void:
+	_cards.insert(_rng.call(1, _cards.size() + 1) - 1, card)
 
 ## Кладёт в сброс одну карту (Dictionary) или массив карт.
 func discard(card_or_cards) -> void:

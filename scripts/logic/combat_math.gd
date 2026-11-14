@@ -27,15 +27,16 @@ static func distribute_damage(damage: int, pierce: int, armor: int, shields: Arr
 	plan.to_hp = pierce + rest
 	return plan
 
-## Исход боя. side = { name, mt, atk, pierce, armor, shields }.
-## Перебравший (mt > 21) не наносит урона и теряет броню; щиты защищают всегда.
+## Исход боя. side = { name, mt, atk, pierce, armor, shields, limit?, bust_half? }.
+## Перебравший (mt > limit, по умолчанию 21) не наносит урона и теряет броню;
+## щиты защищают всегда. bust_half — перебравший всё же бьёт половиной ATK.
 ## Результат: { reason: clash|bust|double_bust, winner, plans: {a, b}, busted: {a, b} },
 ## plans.a — урон, полученный стороной a.
 static func resolve_combat(a: Dictionary, b: Dictionary) -> Dictionary:
-	var a_bust: bool = a.mt > MT_LIMIT
-	var b_bust: bool = b.mt > MT_LIMIT
-	var plan_a := distribute_damage(0 if b_bust else b.atk, 0 if b_bust else b.pierce, 0 if a_bust else a.armor, a.shields)
-	var plan_b := distribute_damage(0 if a_bust else a.atk, 0 if a_bust else a.pierce, 0 if b_bust else b.armor, b.shields)
+	var a_bust: bool = a.mt > a.get("limit", MT_LIMIT)
+	var b_bust: bool = b.mt > b.get("limit", MT_LIMIT)
+	var plan_a := distribute_damage(_out_atk(b, b_bust), 0 if b_bust else b.pierce, 0 if a_bust else a.armor, a.shields)
+	var plan_b := distribute_damage(_out_atk(a, a_bust), 0 if a_bust else a.pierce, 0 if b_bust else b.armor, b.shields)
 	var reason := "clash"
 	if a_bust and b_bust:
 		reason = "double_bust"
@@ -48,3 +49,9 @@ static func resolve_combat(a: Dictionary, b: Dictionary) -> Dictionary:
 		winner = b.name
 	return {"reason": reason, "winner": winner, "plans": {"a": plan_a, "b": plan_b},
 		"busted": {"a": a_bust, "b": b_bust}}
+
+## Сколько ATK сторона вносит в бой (перебравший — 0 или половину).
+static func _out_atk(side: Dictionary, busted: bool) -> int:
+	if not busted:
+		return side.atk
+	return side.atk / 2 if side.get("bust_half", false) else 0

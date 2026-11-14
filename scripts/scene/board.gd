@@ -12,6 +12,11 @@
 ## Над дальним краем стола парят аватары-заглушки: герой слева, противник справа.
 extends Node3D
 
+## Бой окончен (после паузы на «ПОБЕДА / ПОРАЖЕНИЕ»): won — победил игрок.
+signal battle_over(won: bool, hero_hp: int)
+## Игрок выбрал награду: индекс карты или -1 (пропустить).
+signal reward_chosen(index: int)
+
 const CardsDB := preload("res://scripts/logic/cards_db.gd")
 const Deck := preload("res://scripts/logic/deck.gd")
 const RoundFSM := preload("res://scripts/logic/round_fsm.gd")
@@ -54,7 +59,9 @@ var _ai_thinking := false
 var _cleanup_running := false
 var _result_text := ""
 var _result_left := 0.0
-var _restart_pending := false
+var _over_sent := false
+var _info := {}                 ## подписи боя: { stage, traits: [герой, враг] }
+var _rewards: Array = []        ## узлы карт-наград
 var _deck_label: Label3D
 var _queued: Array = []
 var _combat_stats: Array = []   ## статы на момент боя (до следующей раздачи)
@@ -66,39 +73,89 @@ var _combat_stats: Array = []   ## статы на момент боя (до с�
 func _ready() -> void:
 	hud.hit_pressed.connect(func(): _player_action("hit"))
 	hud.stand_pressed.connect(func(): _player_action("stand"))
-	hud.restart_pressed.connect(func(): if fsm and fsm.phase == "game_over": start_match())
+	hud.reward_pressed.connect(_on_reward_pressed)
 	_build_deck_pile()
 
 # ------------------------------------------------------------------
 # Матч
 # ------------------------------------------------------------------
-func start_match() -> void:
-	for uid in _objects:
-		_objects[uid].node.queue_free()
-	_objects.clear()
+## Начать бой. opts — параметры RoundFSM (Campaign.battle_opts()),
+## info — подписи для HUD: { stage: "Бой 3/10", traits: [текст героя, текст врага] }.
+func start_battle(opts: Dictionary, info: Dictionary = {}) -> void:
+	_clear_table()
 	_cleanup_running = false
 	_ai_thinking = false
 	_result_text = ""
 	_result_left = 0.0
+	_over_sent = false
+	_info = info
 	for a in avatars:
 		a.reset()
 	# события первой раздачи приходят до присвоения fsm — копим их
 	_queued.clear()
 	fsm = null
-	# общий rng на глобальном генераторе: main.gd задаёт seed (или randomize)
-	var rng := func(lo: int, hi: int) -> int: return randi_range(lo, hi)
-	var new_fsm = RoundFSM.new({
-		"deck": Deck.new(CardsDB.all_cards(), rng),
-		"rng": rng,
-		"player_a": {"name": "Игрок", "hp": START_HP},
-		"player_b": {"name": "Бот", "hp": START_HP},
-		"on_event": _on_fsm_event,
-	})
+	opts = opts.duplicate()
+	opts.on_event = _on_fsm_event
+	var new_fsm = RoundFSM.new(opts)
 	fsm = new_fsm
 	for e in _queued:
 		_on_event(e)
 	_queued.clear()
 	_dirty = true
+
+## Классический матч из Defold-версии: общая колода, без особенностей.
+func start_match() -> void:
+	var rng := func(lo: int, hi: int) -> int: return randi_range(lo, hi)
+	start_battle({
+		"deck": Deck.new(CardsDB.all_cards(), rng),
+		"rng": rng,
+		"player_a": {"name": "Игрок", "hp": START_HP},
+		"player_b": {"name": "Бот", "hp": START_HP},
+	})
+
+func _clear_table() -> void:
+	for uid in _objects:
+		_objects[uid].node.queue_free()
+	_objects.clear()
+	for n in _rewards:
+		if is_instance_valid(n):
+			n.queue_free()
+	_rewards.clear()
+
+## Награда: 3 карты крупно на столе, под ними кнопки HUD. ids — id карт.
+func show_rewards(ids: Array, text: String) -> void:
+	_clear_table()
+	fsm = null
+	_deck_label.text = "Награда"
+	var positions := []
+	for k in ids.size():
+		var card := Deck.instance(CardsDB.get_by_id(ids[k]))
+		var node = CardScene.instantiate()
+		add_child(node)
+		node.position = DECK_POS + Vector3(0, 0.1, 0)
+		node.set_card(card, _visual(card))
+		var pos := Vector3((k - (ids.size() - 1) * 0.5) * 2.1, CARD_Y, 0.2)
+		node.move_to(pos, 0.45 + 0.1 * k)
+		node.scale_to(1.75)
+		node.set_face(true, 0.3)
+		_rewards.append(node)
+		# точка под картой на экране — для кнопки «Взять»
+		positions.append(camera.unproject_position(pos + Vector3(0, 0, 1.25)))
+	hud.show_rewards(positions, text)
+
+func _on_reward_pressed(index: int) -> void:
+	for k in _rewards.size():
+		var n = _rewards[k]
+		if k == index:
+			n.pulse()
+			n.move_to(DISCARD_POS + Vector3(0, 0.4, 0), 0.5)
+			n.scale_to(1.0)
+		else:
+			n.set_face(false, 0.2)
+			n.move_to(DECK_POS + Vector3(0, 0.1, 0), 0.4)
+	hud.hide_rewards()
+	await get_tree().create_timer(0.7).timeout
+	reward_chosen.emit(index)
 
 func _on_fsm_event(e: Dictionary) -> void:
 	if fsm == null:
@@ -118,7 +175,7 @@ func show_gallery() -> void:
 		node.node.set_face(true, 0.4)
 	hud.update_state({"hp": [START_HP, START_HP], "mt": [0, 0], "atk": [0, 0], "armor": [0, 0],
 		"shields": [0, 0], "resonance": ["", ""], "turn": -1, "stood": [false, false],
-		"phase": "gallery", "status": "", "my_turn": false})
+		"phase": "gallery", "status": "Все 42 карты", "my_turn": false, "names": ["", ""]})
 
 # ------------------------------------------------------------------
 # Сцена: колода, карты, синхронизация
@@ -197,7 +254,7 @@ func _sync() -> void:
 				if obj.zone != zone or obj.node.position.distance_to(pos) > 0.01:
 					obj.node.move_to(pos)
 				obj.node.scale_to(s)
-				obj.node.set_face(true)
+				obj.node.set_face(not card.get("hidden", false))   # Морок Иллюзиониста
 				obj.zone = zone
 				obj.player = player
 	var delay := 0.0
@@ -205,7 +262,10 @@ func _sync() -> void:
 		if not seen.has(uid):
 			_send_to_discard(_objects[uid], delay)
 			delay += 0.05
-	_deck_label.text = "Колода: %d" % fsm.deck.size()
+	if fsm.decks.is_empty():
+		_deck_label.text = "Колода: %d" % fsm.deck.size()
+	else:
+		_deck_label.text = "Колоды: %d / %d" % [fsm.deck_of(PLAYER).size(), fsm.deck_of(BOT).size()]
 
 # ------------------------------------------------------------------
 # HUD и эффекты
@@ -223,13 +283,13 @@ func _status_text() -> String:
 			return "ПОБЕДА!"
 		if fsm.winner == fsm.players[BOT].name:
 			return "ПОРАЖЕНИЕ"
-		return "НИЧЬЯ"
+		return "НИЧЬЯ — оба пали"
 	if _result_text != "":
 		return _result_text
 	if fsm.phase == "duel":
 		if fsm.whose_turn() == PLAYER and not autoplay:
-			return "Бот стоит. Ваш ход: HIT или STAND" if fsm.stood[BOT] else "Ваш ход: HIT или STAND"
-		return "Ход бота…" if fsm.whose_turn() == BOT else "Ход ИИ за вас…"
+			return "Противник стоит. Ваш ход: HIT или STAND" if fsm.stood[BOT] else "Ваш ход: HIT или STAND"
+		return "Ход противника…" if fsm.whose_turn() == BOT else "Ход ИИ за вас…"
 	return ""
 
 func _my_turn() -> bool:
@@ -240,9 +300,23 @@ func _push_hud() -> void:
 	var frozen: bool = fsm.phase == "cleanup" and not _combat_stats.is_empty()
 	var s1: Dictionary = _combat_stats[PLAYER] if frozen else fsm.table_stats(PLAYER)
 	var s2: Dictionary = _combat_stats[BOT] if frozen else fsm.table_stats(BOT)
+	# Морок: MT скрытой карты игрок не видит (бот видит свою — она не скрыта)
+	var hidden := [0, 0]
+	var hidden_atk := [0, 0]
+	for i in [PLAYER, BOT]:
+		for c in fsm.players[i].table + fsm.players[i].shields:
+			if c.get("hidden", false):
+				hidden[i] += c.mt
+				hidden_atk[i] += c.atk
 	hud.update_state({
 		"hp": [fsm.players[PLAYER].hp, fsm.players[BOT].hp],
-		"mt": [s1.mt, s2.mt], "atk": [s1.atk, s2.atk], "armor": [s1.armor, s2.armor],
+		"max_hp": [fsm.players[PLAYER].max_hp, fsm.players[BOT].max_hp],
+		"names": [fsm.players[PLAYER].name, fsm.players[BOT].name],
+		"limit": [s1.limit, s2.limit],
+		"mt_hidden": [hidden[0] > 0, hidden[1] > 0],
+		"traits": _info.get("traits", ["", ""]),
+		"stage": _info.get("stage", ""),
+		"mt": [s1.mt - hidden[0], s2.mt - hidden[1]], "atk": [s1.atk - hidden_atk[0], s2.atk - hidden_atk[1]], "armor": [s1.armor, s2.armor],
 		"shields": [s1.shields, s2.shields],
 		"resonance": [_resonance_text(s1), _resonance_text(s2)],
 		"turn": fsm.whose_turn() if fsm.phase == "duel" else -1,
@@ -283,8 +357,11 @@ func _combat_text(e: Dictionary) -> String:
 	elif e.busted[PLAYER]:
 		head = "Перебор у вас — вы не бьёте"
 	elif e.busted[BOT]:
-		head = "Бот перебрал — он не бьёт"
-	return "%s:\n%s, %s" % [head, part.call("вы", PLAYER), part.call("бот", BOT)]
+		head = "Враг перебрал — он не бьёт"
+	var tail := ""
+	if e.get("fatigue", 0) > 0:
+		tail = "\nУсталость: обоим −%d HP" % e.fatigue
+	return "%s:\n%s, %s%s" % [head, part.call("вы", PLAYER), part.call("враг", BOT), tail]
 
 func _on_event(e: Dictionary) -> void:
 	var p: int = e.get("player", -1)
@@ -305,7 +382,7 @@ func _on_event(e: Dictionary) -> void:
 					float_text("−%d" % e.damage[i], avatars[i].head_position(), DAMAGE_COLOR, 80)
 				if e.healed[i] > 0:
 					avatars[i].heal()
-					float_text("Свет +%d HP" % e.healed[i], avatars[i].head_position() + Vector3(0, 0.5, 0), HEAL_COLOR, 44)
+					float_text("+%d HP" % e.healed[i], avatars[i].head_position() + Vector3(0, 0.5, 0), HEAL_COLOR, 44)
 				if not e.destroyed[i].is_empty():
 					float_text("Щит разрушен: " + ", ".join(e.destroyed[i]), Vector3(0, 0.5, SHIELD_Z[i]), SHIELD_COLOR, 40)
 		"spell":
@@ -323,6 +400,12 @@ func _on_event(e: Dictionary) -> void:
 			float_text("Щитов уже 4: %s в сброс" % e.card.name, DECK_POS + Vector3(0, 0.6, 0.6), SHIELD_COLOR, 36)
 		"reshuffle":
 			float_text("Сброс замешан в колоду", DECK_POS + Vector3(0, 0.6, 0.6), SPELL_COLOR, 36)
+		"trait":
+			float_text(e.text, _row_center(p) + Vector3(0, 0.3, 0), Color(1, 0.84, 0.4), 40)
+		"phase2":
+			camera.shake(0.18, 0.6)
+			avatars[p].hurt()
+			float_text(e.text, avatars[p].head_position() + Vector3(0, 0.4, 0), Color(0.85, 0.4, 1), 60)
 		"game_over":
 			for i in [PLAYER, BOT]:
 				if fsm.winner != fsm.players[i].name:
@@ -371,11 +454,12 @@ func _process(delta: float) -> void:
 	if _cleanup_running or fsm.phase == "duel":
 		return
 	if fsm.phase == "game_over":
-		if autoplay and not _restart_pending:
-			_restart_pending = true
-			await get_tree().create_timer(3.0).timeout
-			_restart_pending = false
-			start_match()
+		if not _over_sent:
+			_over_sent = true
+			var f = fsm
+			await get_tree().create_timer(2.2).timeout
+			if is_same(f, fsm):
+				battle_over.emit(f.winner == f.players[PLAYER].name, f.players[PLAYER].hp)
 		return
 	if fsm.phase == "cleanup":
 		if _result_left > 0.0:   # пауза, чтобы прочитать итог боя

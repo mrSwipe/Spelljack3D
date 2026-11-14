@@ -66,7 +66,7 @@ static func apply(ctx: Dictionary) -> void:
 				_result(ctx, "убирать нечего", {"fizzle": true})
 				return
 			me.table.remove_at(index_of_same(me.table, best))
-			fsm.deck.discard(best)
+			fsm.discard_card(best)
 			_result(ctx, "«%s» в сброс, −%d MT" % [best.name, best.get("base_mt", best.mt)])
 		"armor":
 			me.mods.armor += v
@@ -86,7 +86,7 @@ static func apply(ctx: Dictionary) -> void:
 			front.def -= v
 			if front.def <= 0:
 				enemy.shields.remove_at(0)
-				fsm.deck.discard(front)
+				fsm.discard_card(front)
 				_result(ctx, "«%s» разрушен" % front.name, {"broken": front})
 			else:
 				_result(ctx, "«%s» −%d прочности" % [front.name, v])
@@ -103,12 +103,13 @@ static func apply(ctx: Dictionary) -> void:
 				_result(ctx, "+%d HP" % healed, {"heal": healed})
 		"true_21":
 			var st: Dictionary = fsm.table_stats(ctx.player)
-			if st.mt > MT_LIMIT:
+			var limit: int = fsm.mt_limit(ctx.player)
+			if st.mt > limit:
 				_result(ctx, "не сработало: уже перебор (%d MT)" % st.mt, {"fizzle": true})
 				return
-			me.mods.mt += MT_LIMIT - st.mt
+			me.mods.mt += limit - st.mt
 			me.mods.atk += st.atk
-			_result(ctx, "ровно 21, ATK ×2 (+%d)" % st.atk)
+			_result(ctx, "ровно %d, ATK ×2 (+%d)" % [limit, st.atk])
 		"mana_burn":
 			if enemy.table.is_empty():
 				_result(ctx, "у соперника нет карт на столе", {"fizzle": true})

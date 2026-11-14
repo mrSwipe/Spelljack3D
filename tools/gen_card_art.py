@@ -219,8 +219,8 @@ def table_top():
             t = min(1.0, math.hypot((x - cx) / (w * 0.6), (y - cy) / (h * 0.6)))
             t = t * t
             n = ((x * 7919 + y * 104729) % 13) - 6  # «ворс» сукна
-            px[x, y] = (int(34 * (1 - t) + 16 * t) + n // 3, int(96 * (1 - t) + 48 * t) + n // 2,
-                        int(66 * (1 - t) + 34 * t) + n // 3)
+            px[x, y] = (int(28 * (1 - t) + 14 * t) + n // 3, int(80 * (1 - t) + 42 * t) + n // 2,
+                        int(56 * (1 - t) + 30 * t) + n // 3)
     d = ImageDraw.Draw(img, "RGBA")
 
     def zone(x0, z0, x1, z1, color, width=4):
