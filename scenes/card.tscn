@@ -1,0 +1,79 @@
+[gd_scene load_steps=8 format=3]
+
+[ext_resource type="Script" path="res://scripts/scene/card.gd" id="1_card"]
+[ext_resource type="Texture2D" path="res://assets/cards/back.png" id="2_back"]
+[ext_resource type="FontFile" path="res://assets/fonts/NotoSans-Bold.ttf" id="3_bold"]
+[ext_resource type="FontFile" path="res://assets/fonts/NotoSans-SemiBold.ttf" id="4_semi"]
+
+[sub_resource type="QuadMesh" id="QuadMesh_card"]
+size = Vector2(0.9, 1.2536)
+
+[sub_resource type="StandardMaterial3D" id="Mat_back"]
+albedo_texture = ExtResource("2_back")
+roughness = 0.85
+texture_filter = 5
+
+[sub_resource type="StandardMaterial3D" id="Mat_face_default"]
+albedo_color = Color(0.95, 0.93, 0.88, 1)
+
+[node name="Card" type="Node3D"]
+script = ExtResource("1_card")
+
+[node name="Body" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, -4.371139e-08, 1, 0, -1, -4.371139e-08, 0, 0, 0)
+
+[node name="Flip" type="Node3D" parent="Body"]
+
+[node name="Face" type="MeshInstance3D" parent="Body/Flip"]
+mesh = SubResource("QuadMesh_card")
+material_override = SubResource("Mat_face_default")
+
+[node name="Back" type="MeshInstance3D" parent="Body/Flip"]
+transform = Transform3D(-1, 0, 8.742278e-08, 0, 1, 0, -8.742278e-08, 0, -1, 0, 0, -0.002)
+mesh = SubResource("QuadMesh_card")
+material_override = SubResource("Mat_back")
+
+[node name="LabelMT" type="Label3D" parent="Body/Flip"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.28929, 0.43393, 0.003)
+cast_shadow = 0
+pixel_size = 0.002
+double_sided = false
+modulate = Color(0.24, 0.16, 0.02, 1)
+text = "0"
+font = ExtResource("3_bold")
+font_size = 96
+outline_size = 0
+
+[node name="LabelName" type="Label3D" parent="Body/Flip"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.13661, 0.003)
+cast_shadow = 0
+pixel_size = 0.002
+double_sided = false
+modulate = Color(0.11, 0.13, 0.19, 1)
+text = "?"
+font = ExtResource("4_semi")
+font_size = 56
+outline_size = 0
+
+[node name="LabelStat" type="Label3D" parent="Body/Flip"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.06429, -0.41786, 0.003)
+cast_shadow = 0
+pixel_size = 0.002
+double_sided = false
+text = "0"
+font = ExtResource("3_bold")
+font_size = 96
+outline_modulate = Color(0.35, 0.05, 0.05, 1)
+outline_size = 14
+
+[node name="LabelDesc" type="Label3D" parent="Body/Flip"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.40982, 0.003)
+cast_shadow = 0
+pixel_size = 0.002
+double_sided = false
+modulate = Color(0.11, 0.13, 0.19, 1)
+text = ""
+font = ExtResource("4_semi")
+font_size = 44
+outline_size = 0
+line_spacing = -4.0
