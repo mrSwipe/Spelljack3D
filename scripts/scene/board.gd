@@ -31,9 +31,9 @@ const START_HP := 30
 
 const CARD_Y := 0.015                 ## высота карты над сукном
 const CARD_SCALE := 1.3               ## масштаб карт на столе (1 = 0.9 x 1.25 м)
-const TABLE_Z := [0.93, -0.93]        ## ряд стола игрока / бота
+const TABLE_Z := [2.58, -2.58]        ## ряд атак и заклинаний игрока / бота (позади щитов)
 const TABLE_STEP := 1.3
-const SHIELD_Z := [2.7, -2.7]         ## ряд щитов игрока / бота
+const SHIELD_Z := [0.78, -0.78]       ## ряд щитов игрока / бота — впереди, к центру стола
 const SHIELD_STEP := 1.05
 const SHIELD_SCALE := 1.05
 const DECK_POS := Vector3(4.97, 0.0, -1.0)

@@ -295,7 +295,7 @@ func _make_panel(root: Control, title: String, top: bool) -> Dictionary:
 	if top:
 		_place(trait_label, 0, 0, Vector2(22, 134), Vector2(400, 44))
 	else:   # растёт вверх от строки резонанса
-		_place(trait_label, 0, 1, Vector2(22, -186), Vector2(640, 44))
+		_place(trait_label, 0, 1, Vector2(22, -186), Vector2(430, 44))
 		trait_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
 	trait_label.add_theme_constant_override("outline_size", 5)
 	trait_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))

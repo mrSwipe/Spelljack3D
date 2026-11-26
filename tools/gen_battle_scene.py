@@ -8,9 +8,9 @@ import math, os
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Камера: откуда и куда смотрит (метры), угол обзора
-CAM_EYE = (0.0, 9.0, 4.3)
-CAM_TARGET = (0.0, 0.0, -0.55)
-CAM_FOV = 47.0
+CAM_EYE = (0.0, 9.8, 5.0)
+CAM_TARGET = (0.0, 0.0, -0.2)
+CAM_FOV = 50.0
 
 # Аватары над дальним краем стола: (x, z, поворот по Y в градусах)
 AVATAR_Y = 0.1       # подъём подставки над уровнем сукна
