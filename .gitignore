@@ -1,4 +1,19 @@
 # Godot 4+ specific ignores
 .godot/
 /android/
-/android/
+
+# macOS
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+.Spotlight-V100
+.Trashes
+
+# Windows
+Thumbs.db
+Desktop.ini
+
+# Временные файлы
+*.tmp
+*.tgz

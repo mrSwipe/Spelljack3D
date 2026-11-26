@@ -10,13 +10,16 @@
 ## Вход: update_state({ hp, max_hp?, names?, limit?, mt_hidden?, traits?, stage?,
 ##        mt, atk, armor, shields, resonance, turn, stood, phase, status, my_turn })
 ##        — массивы по игрокам [игрок, враг].
-## Выход: сигналы hit_pressed, stand_pressed, reward_pressed(i), result_pressed.
+## Кнопка «Меню» справа вверху (и Esc) — подтверждение выхода на главный экран;
+## пока окно открыто, игра на паузе.
+## Выход: сигналы hit_pressed, stand_pressed, reward_pressed(i), result_pressed, menu_pressed.
 extends CanvasLayer
 
 signal hit_pressed
 signal stand_pressed
 signal reward_pressed(index: int)   ## -1 — пропустить
 signal result_pressed
+signal menu_pressed      ## игрок подтвердил выход на главный экран
 
 const MT_LIMIT := 21
 const GREEN := Color(0.4, 0.9, 0.5)
@@ -43,6 +46,9 @@ var _result: PanelContainer
 var _result_title: Label
 var _result_text: Label
 var _result_button: Button
+var _btn_menu: Button
+var _confirm: PanelContainer
+var _confirm_text: Label
 
 func _ready() -> void:
 	var top := Control.new()
@@ -75,6 +81,74 @@ func _ready() -> void:
 
 	_build_rewards(top)
 	_build_result(top)
+	_build_menu(top)
+
+## Кнопка «Меню» и окно подтверждения выхода. Работают и на паузе.
+func _build_menu(top: Control) -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	_btn_menu = _make_button(top, "Меню", Color(0.3, 0.32, 0.38))
+	_btn_menu.add_theme_font_size_override("font_size", 20)
+	_place(_btn_menu, 1, 0, Vector2(-132, 12), Vector2(118, 46))
+	_btn_menu.pressed.connect(open_menu)
+	var shade := ColorRect.new()
+	shade.color = Color(0, 0, 0, 0.5)
+	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_confirm = PanelContainer.new()
+	_confirm.add_theme_stylebox_override("panel", _box(Color(0.06, 0.06, 0.08, 0.95), 16, 28))
+	var holder := Control.new()
+	holder.set_anchors_preset(Control.PRESET_FULL_RECT)
+	holder.visible = false
+	top.add_child(holder)
+	holder.add_child(shade)
+	holder.add_child(_confirm)
+	_place(_confirm, 0.5, 0.5, Vector2(-300, -130), Vector2(600, 260))
+	var v := VBoxContainer.new()
+	v.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_theme_constant_override("separation", 16)
+	_confirm.add_child(v)
+	var t := _label(v, "Выйти в главное меню?", 32, GOLD, FONT_BOLD)
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_confirm_text = _label(v, "", 19, Color.WHITE)
+	_confirm_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_confirm_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_confirm_text.custom_minimum_size = Vector2(540, 0)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 16)
+	v.add_child(row)
+	var stay := _make_button(row, "Продолжить бой", HIT_COLOR)
+	stay.custom_minimum_size = Vector2(230, 56)
+	stay.add_theme_font_size_override("font_size", 22)
+	stay.pressed.connect(close_menu)
+	var leave := _make_button(row, "Выйти", Color(0.7, 0.22, 0.2))
+	leave.custom_minimum_size = Vector2(230, 56)
+	leave.add_theme_font_size_override("font_size", 22)
+	leave.pressed.connect(func():
+		get_tree().paused = false
+		menu_pressed.emit())
+	_confirm.set_meta("holder", holder)
+
+## Открыть окно выхода и поставить игру на паузу. text — что будет с прогрессом.
+func open_menu(text := "") -> void:
+	if _result.visible:   # итог уже на экране — там своя кнопка
+		return
+	if text == "":
+		text = "Прогресс забега сохранён. Текущий бой при возвращении начнётся заново."
+	_confirm_text.text = text
+	_confirm.get_meta("holder").visible = true
+	get_tree().paused = true
+
+func close_menu() -> void:
+	_confirm.get_meta("holder").visible = false
+	get_tree().paused = false
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
+		if _confirm.get_meta("holder").visible:
+			close_menu()
+		else:
+			open_menu()
+		get_viewport().set_input_as_handled()
 
 func _build_rewards(top: Control) -> void:
 	_reward_ui = Control.new()
@@ -150,6 +224,7 @@ func show_result(title: String, text: String, button: String) -> void:
 	_result_button.text = button
 	_result.visible = true
 	_status_bg.visible = false
+	_btn_menu.visible = false
 
 ## Поставить элемент: якорь (ax, ay) в долях экрана, отступ и размер в пикселях.
 static func _place(c: Control, ax: float, ay: float, offset: Vector2, size: Vector2) -> void:

@@ -2,6 +2,8 @@
 ## справа — карточка выбранного героя и кнопка «В бой».
 ## Павшие в этой кампании герои лежат серыми и недоступны. Когда пали все
 ## (или кампания пройдена) — итоговая панель и «Новая кампания».
+## Идёт забег — выбран его герой, кнопка «Продолжить»; другие герои ждут.
+## Слева внизу — «Сбросить прогресс» (с подтверждением): все герои снова в строю.
 extends Node3D
 
 const Heroes := preload("res://scripts/logic/heroes.gd")
@@ -28,7 +30,7 @@ var game   ## узел Game (game.gd)
 
 func _ready() -> void:
 	game = GameScript.get_game(get_tree())
-	if game.should_skip_select():   # забег не закончен — сразу в бой
+	if game.should_skip_select():   # галерея / отладочный запуск — сразу в бой
 		game.goto_battle.call_deferred()
 		return
 	_heroes = Heroes.all()
@@ -36,10 +38,14 @@ func _ready() -> void:
 	_build_tiles()
 	_build_ui()
 	var first := _first_alive()
+	if game.run_active():   # идёт забег — выбран его герой
+		for i in _heroes.size():
+			if _heroes[i].id == game.campaign.run.hero:
+				first = i
 	_select(first if first >= 0 else 0)
 	_refresh_campaign()
 	if game.autoplay and first >= 0:
-		await get_tree().create_timer(1.5).timeout
+		await get_tree().create_timer(1.5, false).timeout
 		_start()
 
 func _first_alive() -> int:
@@ -278,6 +284,63 @@ func _build_ui() -> void:
 		get_tree().reload_current_scene())
 	_ui.over = over
 
+	var reset := _button(root, "Сбросить прогресс", Color(0.45, 0.2, 0.2))
+	reset.add_theme_font_size_override("font_size", 18)
+	reset.anchor_top = 1
+	reset.anchor_bottom = 1
+	reset.offset_left = 24
+	reset.offset_right = 254
+	reset.offset_top = -66
+	reset.offset_bottom = -18
+	reset.pressed.connect(func(): _ui.confirm.visible = true)
+	_build_confirm(root)
+
+## Подтверждение сброса прогресса.
+func _build_confirm(root: Control) -> void:
+	var holder := Control.new()
+	holder.set_anchors_preset(Control.PRESET_FULL_RECT)
+	holder.visible = false
+	root.add_child(holder)
+	var shade := ColorRect.new()
+	shade.color = Color(0, 0, 0, 0.55)
+	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	holder.add_child(shade)
+	var p := PanelContainer.new()
+	p.add_theme_stylebox_override("panel", _box(Color(0.06, 0.06, 0.08, 0.96), 16, 28))
+	p.anchor_left = 0.5
+	p.anchor_right = 0.5
+	p.anchor_top = 0.5
+	p.anchor_bottom = 0.5
+	p.offset_left = -310
+	p.offset_right = 310
+	p.offset_top = -140
+	p.offset_bottom = 140
+	holder.add_child(p)
+	var v := VBoxContainer.new()
+	v.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_theme_constant_override("separation", 16)
+	p.add_child(v)
+	var t := _label(v, "Сбросить прогресс?", 32, Color(1, 0.84, 0.4), FONT_BOLD)
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var tx := _label(v, "Все герои вернутся в строй, текущий забег и счётчик пройденных кампаний обнулятся. Отменить нельзя.", 19, Color.WHITE)
+	tx.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	tx.custom_minimum_size = Vector2(560, 0)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 16)
+	v.add_child(row)
+	var no := _button(row, "Отмена", Color(0.3, 0.32, 0.38))
+	no.custom_minimum_size = Vector2(220, 56)
+	no.add_theme_font_size_override("font_size", 22)
+	no.pressed.connect(func(): holder.visible = false)
+	var yes := _button(row, "Сбросить", Color(0.7, 0.22, 0.2))
+	yes.custom_minimum_size = Vector2(220, 56)
+	yes.add_theme_font_size_override("font_size", 22)
+	yes.pressed.connect(func():
+		game.reset_progress()
+		get_tree().reload_current_scene())
+	_ui.confirm = holder
+
 func _refresh_campaign() -> void:
 	var c = game.campaign
 	var alive: int = c.alive_heroes().size()
@@ -285,6 +348,9 @@ func _refresh_campaign() -> void:
 	var names := Enemies.all().map(func(e): return e.name)
 	_ui.enemies.text = "Впереди %d врагов: %s" % [names.size(), " → ".join(names)]
 	_ui.over.visible = c.state == "lost" or c.state == "won"
+	if game.run_active():
+		var h: Dictionary = Heroes.get_by_id(c.run.hero)
+		_ui.campaign.text += "\nИдёт забег: %s, бой %d/%d, HP %d/%d" % [h.name, c.run.stage + 1, Enemies.count(), c.run.hp, c.run.max_hp]
 	if c.state == "lost":
 		_ui.over_title.text = "Все герои пали"
 		_ui.over_text.text = "Кампания проиграна. В новой кампании все шесть героев снова в строю."
@@ -311,11 +377,20 @@ func _select(i: int) -> void:
 		kinds[c.kind] += 1
 		names.append(c.name)
 	_ui.deck.text = "Колода (%d): атаки %d · щиты %d · заклинания %d\n%s" % [h.deck.size(), kinds.attack, kinds.defense, kinds.spell, ", ".join(names)]
-	_ui.start.disabled = fallen or game.campaign.state != "select"
-	_ui.start.text = "ГЕРОЙ ПАЛ" if fallen else "В БОЙ"
+	var c = game.campaign
+	if game.run_active():
+		var mine: bool = c.run.hero == h.id
+		_ui.start.disabled = not mine
+		_ui.start.text = ("ПРОДОЛЖИТЬ · бой %d/%d" % [c.run.stage + 1, Enemies.count()]) if mine else "ИДЁТ ЗАБЕГ ДРУГОГО ГЕРОЯ"
+	else:
+		_ui.start.disabled = fallen or c.state != "select"
+		_ui.start.text = "ГЕРОЙ ПАЛ" if fallen else "В БОЙ"
 
 func _start() -> void:
 	if _selected < 0 or _ui.start.disabled:
+		return
+	if game.run_active():   # продолжить забег
+		game.goto_battle()
 		return
 	game.campaign.start_run(_heroes[_selected].id)
 	game.save_game()

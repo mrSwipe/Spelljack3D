@@ -154,7 +154,7 @@ func _on_reward_pressed(index: int) -> void:
 			n.set_face(false, 0.2)
 			n.move_to(DECK_POS + Vector3(0, 0.1, 0), 0.4)
 	hud.hide_rewards()
-	await get_tree().create_timer(0.7).timeout
+	await get_tree().create_timer(0.7, false).timeout
 	reward_chosen.emit(index)
 
 func _on_fsm_event(e: Dictionary) -> void:
@@ -216,13 +216,13 @@ func _spawn(card: Dictionary) -> Dictionary:
 func _send_to_discard(obj: Dictionary, delay: float) -> void:
 	_objects.erase(obj.card.uid)
 	var node = obj.node
-	await get_tree().create_timer(delay).timeout
+	await get_tree().create_timer(delay, false).timeout
 	if not is_instance_valid(node):
 		return
 	node.set_face(false, 0.2)
 	node.scale_to(1.0)
 	node.move_to(DISCARD_POS + Vector3(0, CARD_Y + 0.02, 0), 0.32)
-	await get_tree().create_timer(0.4).timeout
+	await get_tree().create_timer(0.4, false).timeout
 	if is_instance_valid(node):
 		node.queue_free()
 
@@ -323,24 +323,98 @@ func _push_hud() -> void:
 		"stood": fsm.stood, "phase": fsm.phase, "status": _status_text(), "my_turn": _my_turn(),
 	})
 
-## Всплывающая надпись в 3D: поднимается и тает.
-func float_text(text: String, pos: Vector3, color: Color, size := 56) -> void:
-	var l := Label3D.new()
+## Всплывающие сообщения — лентой поверх экрана (2D, на тёмной плашке, чтобы
+## читались поверх карт). У каждой «дорожки» (lane: аватар, стол игрока, ряд
+## щитов, колода) своя стопка у точки стола на экране. Новое сообщение
+## появляется у основания, все сообщения дорожки вместе плавно поднимаются,
+## следующее встаёт под предыдущим и не налезает на него. Живёт FLOAT_LIFE с.
+const FLOAT_LIFE := 4.5         ## сек на экране
+const FLOAT_FADE := 0.8         ## сек на исчезновение
+const FLOAT_SPEED := 22.0       ## px/с — скорость подъёма
+const FLOAT_GAP := 6.0          ## px между сообщениями
+const FLOAT_MAX := 5            ## больше в дорожке — старейшее тает раньше
+const AVATAR_LANE_DROP := 175.0 ## px: дорожка аватара начинается под ним, над дальним краем стола
+var _lanes := {}                ## lane -> { pos: Vector3, items: [ { box, offset, age } ] }, новые в конце
+var _float_layer: CanvasLayer
+
+## pos — точка в 3D, к которой привязана дорожка; size — размер шрифта (как у Label3D, ×0.45 для экрана).
+func float_text(text: String, pos: Vector3, color: Color, size := 56, lane := "") -> void:
+	if lane == "":
+		lane = "%.1f,%.1f" % [pos.x, pos.z]
+	if _float_layer == null:
+		_float_layer = CanvasLayer.new()
+		_float_layer.layer = 5
+		add_child(_float_layer)
+	var box := PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.03, 0.03, 0.05, 0.78)
+	sb.set_corner_radius_all(8)
+	sb.content_margin_left = 12
+	sb.content_margin_right = 12
+	sb.content_margin_top = 3
+	sb.content_margin_bottom = 5
+	sb.border_color = Color(color, 0.55)
+	sb.border_width_left = 3
+	box.add_theme_stylebox_override("panel", sb)
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var l := Label.new()
 	l.text = text
-	l.font = FONT_BOLD
-	l.font_size = size
-	l.pixel_size = 0.005
-	l.modulate = color
-	l.outline_size = 14
-	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	l.no_depth_test = true
-	l.render_priority = 10
-	l.position = pos
-	add_child(l)
-	var t := create_tween()
-	t.tween_property(l, "position", pos + Vector3(0, 0.9, 0), 1.2).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	t.parallel().tween_property(l, "modulate:a", 0.0, 0.7).set_delay(0.6)
-	t.tween_callback(l.queue_free)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.add_theme_font_override("font", FONT_BOLD)
+	l.add_theme_font_size_override("font_size", maxi(16, int(size * 0.45)))
+	l.add_theme_color_override("font_color", color)
+	box.add_child(l)
+	box.modulate.a = 0.0
+	_float_layer.add_child(box)
+	box.size = box.get_combined_minimum_size()
+	if lane.begins_with("avatar"):
+		pos = avatars[int(lane.substr(6))].global_position
+	if not _lanes.has(lane):
+		_lanes[lane] = {"pos": pos, "items": []}
+	_lanes[lane].pos = pos
+	var list: Array = _lanes[lane].items
+	list.append({"box": box, "offset": 0.0, "age": 0.0})
+	if list.size() > FLOAT_MAX:   # переполнение — старейшее доживает 0.5 с
+		var old: Dictionary = list[list.size() - FLOAT_MAX - 1]
+		old.age = maxf(old.age, FLOAT_LIFE - 0.5)
+	_update_floats(0.0)
+
+func _update_floats(delta: float) -> void:
+	if camera == null:
+		return
+	var screen := get_viewport().get_visible_rect().size
+	for lane in _lanes.keys():
+		var list: Array = _lanes[lane].items
+		var anchor: Vector2 = camera.unproject_position(_lanes[lane].pos)
+		if lane.begins_with("avatar"):
+			anchor.y += AVATAR_LANE_DROP
+		# от нового к старому: каждое — не ниже верхнего края соседа снизу
+		var floor_top := INF   # экранный y верхнего края соседа снизу
+		for k in range(list.size() - 1, -1, -1):
+			var it: Dictionary = list[k]
+			var box: PanelContainer = it.box
+			it.age += delta
+			it.offset += FLOAT_SPEED * delta
+			var y: float = anchor.y - it.offset - box.size.y
+			if y + box.size.y > floor_top - FLOAT_GAP:   # налезает — поднять (плавно)
+				var need: float = anchor.y - (floor_top - FLOAT_GAP)
+				it.offset = need if delta == 0.0 or it.age < 0.05 else lerpf(it.offset, need, minf(1.0, delta * 14.0))
+				y = anchor.y - it.offset - box.size.y
+			floor_top = y
+			var x := clampf(anchor.x - box.size.x * 0.5, 8.0, screen.x - box.size.x - 8.0)
+			box.position = Vector2(x, y)
+			var a := 1.0
+			if it.age < 0.25:
+				a = it.age / 0.25
+			elif it.age > FLOAT_LIFE - FLOAT_FADE:
+				a = clampf((FLOAT_LIFE - it.age) / FLOAT_FADE, 0.0, 1.0)
+			box.modulate.a = a
+		for k in range(list.size() - 1, -1, -1):
+			if list[k].age >= FLOAT_LIFE:
+				list[k].box.queue_free()
+				list.remove_at(k)
+		if list.is_empty():
+			_lanes.erase(lane)
 
 func _row_center(player: int) -> Vector3:
 	return Vector3(0, 0.6, TABLE_Z[player])
@@ -368,7 +442,7 @@ func _on_event(e: Dictionary) -> void:
 	match e.type:
 		"bust":
 			camera.shake(0.12, 0.4)
-			float_text("ПЕРЕБОР!", avatars[p].head_position(), DAMAGE_COLOR, 72)
+			float_text("ПЕРЕБОР!", avatars[p].head_position(), DAMAGE_COLOR, 72, "avatar%d" % p)
 		"combat":
 			_result_text = _combat_text(e)
 			_result_left = RESULT_PAUSE
@@ -379,33 +453,33 @@ func _on_event(e: Dictionary) -> void:
 				if e.damage[i] > 0:
 					camera.shake(0.04 + minf(0.12, e.damage[i] * 0.01), 0.3)
 					avatars[i].hurt()
-					float_text("−%d" % e.damage[i], avatars[i].head_position(), DAMAGE_COLOR, 80)
+					float_text("−%d" % e.damage[i], avatars[i].head_position(), DAMAGE_COLOR, 80, "avatar%d" % i)
 				if e.healed[i] > 0:
 					avatars[i].heal()
-					float_text("+%d HP" % e.healed[i], avatars[i].head_position() + Vector3(0, 0.5, 0), HEAL_COLOR, 44)
+					float_text("+%d HP" % e.healed[i], avatars[i].head_position(), HEAL_COLOR, 52, "avatar%d" % i)
 				if not e.destroyed[i].is_empty():
-					float_text("Щит разрушен: " + ", ".join(e.destroyed[i]), Vector3(0, 0.5, SHIELD_Z[i]), SHIELD_COLOR, 40)
+					float_text("Щит разрушен: " + ", ".join(e.destroyed[i]), Vector3(0, 0.5, SHIELD_Z[i]), SHIELD_COLOR, 40, "shield%d" % i)
 		"spell":
 			print("[spell] ", e.text)
-			float_text(e.text, _row_center(p), FIZZLE_COLOR if e.fizzle else SPELL_COLOR, 40)
+			float_text(e.text, _row_center(p), FIZZLE_COLOR if e.fizzle else SPELL_COLOR, 40, "table%d" % p)
 			var o: int = 1 - p
 			if e.damage > 0:
 				camera.shake(0.05, 0.25)
 				avatars[o].hurt()
-				float_text("−%d" % e.damage, avatars[o].head_position(), DAMAGE_COLOR, 72)
+				float_text("−%d" % e.damage, avatars[o].head_position(), DAMAGE_COLOR, 72, "avatar%d" % o)
 			if e.heal > 0:
 				avatars[p].heal()
-				float_text("+%d HP" % e.heal, avatars[p].head_position(), HEAL_COLOR, 60)
+				float_text("+%d HP" % e.heal, avatars[p].head_position(), HEAL_COLOR, 60, "avatar%d" % p)
 		"shield_full":
-			float_text("Щитов уже 4: %s в сброс" % e.card.name, DECK_POS + Vector3(0, 0.6, 0.6), SHIELD_COLOR, 36)
+			float_text("Щитов уже 4: %s в сброс" % e.card.name, DECK_POS + Vector3(0, 0.6, 0.6), SHIELD_COLOR, 36, "deck")
 		"reshuffle":
-			float_text("Сброс замешан в колоду", DECK_POS + Vector3(0, 0.6, 0.6), SPELL_COLOR, 36)
+			float_text("Сброс замешан в колоду", DECK_POS + Vector3(0, 0.6, 0.6), SPELL_COLOR, 36, "deck")
 		"trait":
-			float_text(e.text, _row_center(p) + Vector3(0, 0.3, 0), Color(1, 0.84, 0.4), 40)
+			float_text(e.text, _row_center(p), Color(1, 0.84, 0.4), 40, "table%d" % p)
 		"phase2":
 			camera.shake(0.18, 0.6)
 			avatars[p].hurt()
-			float_text(e.text, avatars[p].head_position() + Vector3(0, 0.4, 0), Color(0.85, 0.4, 1), 60)
+			float_text(e.text, avatars[p].head_position(), Color(0.85, 0.4, 1), 60, "avatar%d" % p)
 		"game_over":
 			for i in [PLAYER, BOT]:
 				if fsm.winner != fsm.players[i].name:
@@ -432,7 +506,7 @@ func _schedule_ai() -> void:
 	var who: int = fsm.whose_turn()
 	if who == BOT or (autoplay and who == PLAYER):
 		_ai_thinking = true
-		await get_tree().create_timer(BotAI.DECISION_DELAY).timeout
+		await get_tree().create_timer(BotAI.DECISION_DELAY, false).timeout
 		_ai_thinking = false
 		if fsm == null or fsm.phase != "duel" or fsm.whose_turn() != who or _cleanup_running:
 			return
@@ -444,6 +518,7 @@ func _schedule_ai() -> void:
 			fsm.stand()
 
 func _process(delta: float) -> void:
+	_update_floats(delta)
 	if fsm == null:
 		return
 	if _dirty and not _cleanup_running:
@@ -457,7 +532,7 @@ func _process(delta: float) -> void:
 		if not _over_sent:
 			_over_sent = true
 			var f = fsm
-			await get_tree().create_timer(2.2).timeout
+			await get_tree().create_timer(2.2, false).timeout
 			if is_same(f, fsm):
 				battle_over.emit(f.winner == f.players[PLAYER].name, f.players[PLAYER].hp)
 		return
@@ -472,7 +547,7 @@ func _process(delta: float) -> void:
 			if obj.zone == "table":
 				_send_to_discard(obj, delay)
 				delay += 0.05
-		await get_tree().create_timer(delay + 0.4).timeout
+		await get_tree().create_timer(delay + 0.4, false).timeout
 		_cleanup_running = false
 		fsm.update()   # уборка и следующая раздача
 		_dirty = true

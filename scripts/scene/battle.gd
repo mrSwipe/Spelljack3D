@@ -21,6 +21,7 @@ func _ready() -> void:
 	board.battle_over.connect(_on_battle_over)
 	board.reward_chosen.connect(_on_reward_chosen)
 	hud.result_pressed.connect(func(): game.goto_select())
+	hud.menu_pressed.connect(_on_menu)
 	if game.gallery:
 		board.show_gallery()
 		return
@@ -34,6 +35,12 @@ func _ready() -> void:
 		_show_rewards()
 	else:
 		_start_battle()
+
+## Выход на главный экран посреди забега. Прогресс (HP до боя, колода, этап)
+## уже сохранён после прошлого боя; текущий бой при возвращении начнётся заново.
+func _on_menu() -> void:
+	game.save_game()
+	game.goto_select()
 
 func _start_battle() -> void:
 	var c = game.campaign
@@ -68,7 +75,7 @@ func _on_battle_over(won: bool, hero_hp: int) -> void:
 				text += "\nВ строю ещё %d — выберите следующего." % c.alive_heroes().size()
 			hud.show_result("Герой пал", text, "К выбору героя")
 	if game.autoplay:
-		await get_tree().create_timer(2.5).timeout
+		await get_tree().create_timer(2.5, false).timeout
 		game.goto_select()
 
 func _show_rewards() -> void:
@@ -79,7 +86,7 @@ func _show_rewards() -> void:
 		c.run.hp, c.run.max_hp, int(c.HEAL_PART * 100), e.name, c.run.stage + 1, Enemies.count(), e.trait_text]
 	board.show_rewards(c.run.rewards, text)
 	if game.autoplay:
-		await get_tree().create_timer(2.0).timeout
+		await get_tree().create_timer(2.0, false).timeout
 		board._on_reward_pressed(0)
 
 func _on_reward_chosen(index: int) -> void:

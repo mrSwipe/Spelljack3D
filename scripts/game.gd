@@ -6,6 +6,8 @@
 ## Экраны: scenes/hero_select.tscn (выбор героя) и scenes/battle.tscn (бой и
 ## награда). Состояние кампании (campaign.gd) хранится здесь и сохраняется в
 ## user://campaign.json после каждого изменения; прерванный бой начинается заново.
+## Главный экран — выбор героя; идущий забег продолжается оттуда кнопкой
+## «Продолжить». Из боя можно выйти на главный экран (кнопка «Меню» / Esc).
 ##
 ## Флаги (Project Settings → spelljack/debug/* или аргументы после «--»):
 ##   --autoplay       ИИ играет за игрока: сам выбирает героя и награду
@@ -31,6 +33,7 @@ var gallery := false
 const SELF_PATH := "res://scripts/game.gd"
 
 var _ready_done := false
+var _launch_skip := true   ## --hero / --autoplay: при запуске сразу в бой (один раз)
 
 ## Узел Game (создаётся при первом обращении и живёт между сценами).
 static func get_game(tree: SceneTree) -> Node:
@@ -69,9 +72,24 @@ func setup() -> void:
 		campaign.start_run(str(args.hero))
 		campaign.run.stage = clampi(int(args.get("stage", 1)) - 1, 0, 9)
 
-## Идёт забег (или галерея) — с экрана выбора сразу в бой.
+## Идёт ли забег (бой или выбор награды).
+func run_active() -> bool:
+	return campaign.state == "battle" or campaign.state == "reward"
+
+## Пропустить главный экран и сразу открыть бой: галерея, а при запуске —
+## отладочные --hero или --autoplay с идущим забегом. Обычный игрок всегда
+## попадает на главный экран и продолжает забег кнопкой.
 func should_skip_select() -> bool:
-	return campaign.state == "battle" or campaign.state == "reward" or gallery
+	if gallery:
+		return true
+	var skip := _launch_skip and run_active() and (args.has("hero") or autoplay)
+	_launch_skip = false
+	return skip or (autoplay and run_active())
+
+## Сброс всего прогресса: все герои в строю, забега нет, счётчик кампаний — 0.
+func reset_progress() -> void:
+	campaign = Campaign.new(func(lo: int, hi: int) -> int: return randi_range(lo, hi))
+	save_game()
 
 ## Аргументы после «--»: --key=value или --flag.
 static func parse_args() -> Dictionary:
@@ -96,6 +114,7 @@ func load_game() -> void:
 		campaign.from_dict(data)
 
 func goto_select() -> void:
+	get_tree().paused = false
 	get_tree().change_scene_to_file(SELECT_SCENE)
 
 func goto_battle() -> void:
